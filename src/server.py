@@ -14,6 +14,10 @@ from tools import register_ai_import_tools, register_all_tools
 
 logger = logging.getLogger("mealie-mcp")
 Transport = Literal["stdio", "sse", "streamable-http"]
+# Deletions that MEALIE_DISABLE_DELETE keeps: everyday plan and shopping list edits.
+OPERATIONAL_DELETES = frozenset(
+    {"delete_mealplan", "delete_shopping_list_item", "delete_shopping_list_items_bulk"}
+)
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,7 @@ class ServerConfig:
     port: int = 8765
     log_level: str = "INFO"
     enable_ai_import: bool = False
+    disable_delete: bool = False
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
@@ -32,6 +37,9 @@ class ServerConfig:
         ai_import = os.getenv("MEALIE_ENABLE_AI_IMPORT", "false").strip().lower()
         if ai_import not in ("true", "false"):
             raise ValueError("MEALIE_ENABLE_AI_IMPORT must be true or false")
+        disable_delete = os.getenv("MEALIE_DISABLE_DELETE", "false").strip().lower()
+        if disable_delete not in ("true", "false"):
+            raise ValueError("MEALIE_DISABLE_DELETE must be true or false")
         base_url = os.getenv("MEALIE_BASE_URL")
         api_key = os.getenv("MEALIE_API_KEY")
         if not base_url or not api_key:
@@ -61,6 +69,7 @@ class ServerConfig:
             port=port,
             log_level=log_level,
             enable_ai_import=ai_import == "true",
+            disable_delete=disable_delete == "true",
         )
 
 
@@ -114,6 +123,7 @@ class _MealieServer(FastMCP):
     def __init__(self, config: ServerConfig | None):
         self.client_provider = _ClientProvider(config)
         self._ai_import_registered = False
+        self._delete_tools_removed = False
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
@@ -136,6 +146,13 @@ class _MealieServer(FastMCP):
         if config.enable_ai_import and not self._ai_import_registered:
             register_ai_import_tools(self, self.client_provider)
             self._ai_import_registered = True
+        if config.disable_delete and not self._delete_tools_removed:
+            # Catalog deletions (recipes, foods, units, organizers, whole lists) stay a manual
+            # step in Mealie; removing plan entries and list items is routine replanning.
+            for tool in self._tool_manager.list_tools():
+                if tool.name.startswith("delete_") and tool.name not in OPERATIONAL_DELETES:
+                    self.remove_tool(tool.name)
+            self._delete_tools_removed = True
 
     def run(self, transport: Transport = "stdio", mount_path: str | None = None) -> None:
         config = self.client_provider.configuration()

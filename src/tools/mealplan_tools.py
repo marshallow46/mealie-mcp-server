@@ -53,7 +53,7 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             date: Date for the mealplan in ISO format (YYYY-MM-DD)
             recipe_id: UUID of the recipe to add to the mealplan (optional)
             title: Title for the mealplan entry if not using a recipe (optional)
-            entry_type: Type of mealplan entry (breakfast, lunch, dinner, side)
+            entry_type: Type of mealplan entry (breakfast, lunch, dinner, side, snack, drink, dessert)
 
         Returns:
             Dict[str, Any]: JSON response containing the created mealplan entry
@@ -80,7 +80,7 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 - date (str): Date in ISO format (YYYY-MM-DD)
                 - recipe_id (str, optional): UUID of the recipe
                 - title (str, optional): Title for the entry
-                - entry_type (str, optional): Type of entry (breakfast, lunch, dinner, side)
+                - entry_type (str, optional): Type of entry (breakfast, lunch, dinner, side, snack, drink, dessert)
 
         Returns:
             Dict[str, Any]: JSON response with success message

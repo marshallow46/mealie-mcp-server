@@ -61,7 +61,7 @@ class MealplanMixin:
             date: Date for the mealplan in ISO format (YYYY-MM-DD)
             recipe_id: UUID of the recipe to add to the mealplan (optional)
             title: Title for the mealplan entry if not using a recipe (optional)
-            entry_type: Type of mealplan entry (breakfast, lunch, dinner, etc.)
+            entry_type: Type of mealplan entry (breakfast, lunch, dinner, side, snack, drink, dessert)
 
         Returns:
             JSON response containing the created mealplan entry

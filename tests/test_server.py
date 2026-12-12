@@ -16,7 +16,7 @@ import pytest
 def load_server(monkeypatch, request):
     monkeypatch.setenv("MEALIE_BASE_URL", "http://mealie.invalid")
     monkeypatch.setenv("MEALIE_API_KEY", "test-placeholder")
-    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT"):
+    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT", "MEALIE_DISABLE_DELETE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
 
@@ -179,6 +179,8 @@ async def test_http_client_survives_individual_mcp_sessions(load_server):
         ("MCP_PORT", "65536"),
         ("MEALIE_ENABLE_AI_IMPORT", "yes"),
         ("MEALIE_ENABLE_AI_IMPORT", ""),
+        ("MEALIE_DISABLE_DELETE", "yes"),
+        ("MEALIE_DISABLE_DELETE", ""),
     ],
 )
 def test_invalid_configuration_fails_before_http_allocation(load_server, monkeypatch, name, value):
@@ -363,3 +365,34 @@ async def test_http_sessions_initialize_list_and_call_tools(load_server, monkeyp
     assert sum(req.url.path == "/api/app/about" for req in requests) == 1
     factory.assert_called_once()
     assert mealie_client.is_closed
+
+
+CATALOG_DELETES = {
+    "delete_category", "delete_food", "delete_recipe", "delete_shopping_list",
+    "delete_tag", "delete_tool", "delete_unit",
+}
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_disable_delete_explicit_configuration(load_server, disabled):
+    namespace, _, requests, factory = load_server()
+    config = namespace["ServerConfig"]("http://mealie.invalid", "placeholder", disable_delete=disabled)
+    mcp = namespace["create_server"](config)
+    names = {t.name for t in await mcp.list_tools()}
+    assert names.isdisjoint(CATALOG_DELETES) is disabled
+    assert {"delete_mealplan", "delete_shopping_list_item", "delete_shopping_list_items_bulk"} <= names
+    assert len(names) == (62 - len(CATALOG_DELETES) if disabled else 62)
+    factory.assert_not_called()
+    assert requests == []
+
+
+@pytest.mark.parametrize("transport", ["stdio", "sse", "streamable-http"])
+async def test_disable_delete_from_environment(load_server, monkeypatch, transport):
+    monkeypatch.setenv("MEALIE_DISABLE_DELETE", "true")
+    namespace, _, _, _ = load_server()
+    mcp = namespace["mcp"]
+    async with server_lifespan(mcp, transport):
+        names = {t.name for t in await mcp.list_tools()}
+        assert names.isdisjoint(CATALOG_DELETES)
+        assert "delete_mealplan" in names
+        assert "create_mealplan" in names and "update_recipe" in names

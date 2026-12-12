@@ -19,7 +19,7 @@ Identifier = Annotated[str, AfterValidator(nonblank)]
 ISODate = Annotated[
     str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(iso_date)
 ]
-EntryType = Literal["breakfast", "lunch", "dinner", "side"]
+EntryType = Literal["breakfast", "lunch", "dinner", "side", "snack", "drink", "dessert"]
 
 
 class MealPlanEntry(BaseModel):
