@@ -26,6 +26,7 @@ async def test_recipe_creation_tool_schema_is_consolidated(server):
         "name", "description", "org_url", "total_time", "prep_time", "cook_time",
         "perform_time", "recipe_yield", "servings", "image_url", "ingredients",
         "instructions", "tags", "tools", "nutrition", "settings", "notes",
+        "full_response",
     }
 
 

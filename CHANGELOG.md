@@ -38,6 +38,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `update_recipe` replaces the whole list when `notes` is supplied.
 - `add_recipe_note` appends one note to a recipe without resending the others.
   The MCP inventory grows from 61 to 62 tools.
+- `MEALIE_COMPACT_RESPONSES=true` makes recipe write tools (`create_recipe`,
+  `update_recipe`, `update_recipe_categories_and_tags`, `add_recipe_note`,
+  `duplicate_recipe`, `import_recipe_from_url`, `mark_recipe_last_made`) return a
+  summary (id, slug, name, image, servings, organizer names, one line per
+  ingredient with sub-recipes shown by name and slug, step count, note titles and
+  main nutrition) instead of the full recipe, whose referenced sub-recipes Mealie
+  expands in full. Each of these tools accepts `full_response=true` to get the
+  full record anyway. Off by default, so existing clients see no change.
 - `create_recipe` and `update_recipe` accept a `nutrition` argument covering
   Mealie's full key set (calories, macros, cholesterol, sodium, sugars, and the
   fat breakdown). Numbers are converted to the strings Mealie stores. Mealie

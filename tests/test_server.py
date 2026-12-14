@@ -16,7 +16,8 @@ import pytest
 def load_server(monkeypatch, request):
     monkeypatch.setenv("MEALIE_BASE_URL", "http://mealie.invalid")
     monkeypatch.setenv("MEALIE_API_KEY", "test-placeholder")
-    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT", "MEALIE_DISABLE_DELETE"):
+    for name in ("MCP_TRANSPORT", "MCP_HOST", "MCP_PORT", "MEALIE_ENABLE_AI_IMPORT", "MEALIE_DISABLE_DELETE",
+                 "MEALIE_COMPACT_RESPONSES"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
 
@@ -181,6 +182,8 @@ async def test_http_client_survives_individual_mcp_sessions(load_server):
         ("MEALIE_ENABLE_AI_IMPORT", ""),
         ("MEALIE_DISABLE_DELETE", "yes"),
         ("MEALIE_DISABLE_DELETE", ""),
+        ("MEALIE_COMPACT_RESPONSES", "yes"),
+        ("MEALIE_COMPACT_RESPONSES", ""),
     ],
 )
 def test_invalid_configuration_fails_before_http_allocation(load_server, monkeypatch, name, value):
@@ -396,3 +399,26 @@ async def test_disable_delete_from_environment(load_server, monkeypatch, transpo
         assert names.isdisjoint(CATALOG_DELETES)
         assert "delete_mealplan" in names
         assert "create_mealplan" in names and "update_recipe" in names
+
+
+@pytest.mark.parametrize("value,enabled", [(None, False), ("false", False), ("true", True), ("TRUE", True)])
+@pytest.mark.parametrize("transport", ["stdio", "sse", "streamable-http"])
+async def test_compact_responses_from_environment(load_server, monkeypatch, value, enabled, transport):
+    if value is not None:
+        monkeypatch.setenv("MEALIE_COMPACT_RESPONSES", value)
+    namespace, _, _, _ = load_server()
+    mcp = namespace["mcp"]
+    async with server_lifespan(mcp, transport):
+        assert mcp.recipe_options.compact is enabled
+        names = {t.name for t in await mcp.list_tools()}
+        assert "update_recipe" in names
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_compact_responses_explicit_configuration(load_server, enabled):
+    namespace, _, requests, factory = load_server()
+    config = namespace["ServerConfig"]("http://mealie.invalid", "placeholder", compact_responses=enabled)
+    mcp = namespace["create_server"](config)
+    assert mcp.recipe_options.compact is enabled
+    factory.assert_not_called()
+    assert requests == []

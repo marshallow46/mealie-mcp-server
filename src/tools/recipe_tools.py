@@ -4,6 +4,7 @@ import re
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
@@ -23,6 +24,87 @@ from models.recipe import (
     RecipeSettingsInput,
 )
 from tools.errors import tool_error_boundary
+
+
+@dataclass
+class RecipeResponseOptions:
+    """How recipe write tools report their result.
+
+    compact=True makes write tools return a short summary instead of the full
+    recipe. Full recipes expand every referenced sub-recipe, which can make a
+    single response tens of kilobytes; callers that only need confirmation
+    should not pay for that. Set from MEALIE_COMPACT_RESPONSES by the server.
+    """
+
+    compact: bool = False
+
+
+_NUTRITION_KEYS = (
+    "calories",
+    "proteinContent",
+    "carbohydrateContent",
+    "fatContent",
+    "fiberContent",
+)
+
+
+def _names(items: Any) -> List[str]:
+    return [item.get("name") for item in items or [] if isinstance(item, dict) and item.get("name")]
+
+
+def _compact_ingredient(ingredient: Dict[str, Any]) -> str:
+    """One line per ingredient; a sub-recipe shows its name and slug, not its contents."""
+    referenced = ingredient.get("referencedRecipe")
+    if isinstance(referenced, dict) and referenced.get("name"):
+        parts = []
+        quantity = ingredient.get("quantity")
+        if quantity not in (None, 0):
+            parts.append(f"{quantity:g}" if isinstance(quantity, (int, float)) else str(quantity))
+        parts.append(f"recipe: {referenced['name']} ({referenced.get('slug', '')})")
+        if ingredient.get("note"):
+            parts.append(f"- {ingredient['note']}")
+        return " ".join(parts)
+    display = ingredient.get("display") or ingredient.get("note") or ingredient.get("originalText")
+    if display:
+        return str(display)
+    food = ingredient.get("food") or {}
+    return str(food.get("name", ""))
+
+
+def _compact_recipe(recipe: Any) -> Any:
+    """Summarise a recipe for write-tool responses; non-recipe payloads pass through."""
+    if not isinstance(recipe, dict) or "slug" not in recipe:
+        return recipe
+    nutrition = recipe.get("nutrition") or {}
+    summary: Dict[str, Any] = {
+        "id": recipe.get("id"),
+        "slug": recipe.get("slug"),
+        "name": recipe.get("name"),
+        "image": recipe.get("image"),
+        "recipeServings": recipe.get("recipeServings"),
+        "categories": _names(recipe.get("recipeCategory")),
+        "tags": _names(recipe.get("tags")),
+        "tools": _names(recipe.get("tools")),
+        "ingredients": [
+            _compact_ingredient(item)
+            for item in recipe.get("recipeIngredient") or []
+            if isinstance(item, dict)
+        ],
+        "instructionCount": len(recipe.get("recipeInstructions") or []),
+        "notes": [
+            note.get("title") or "(untitled)"
+            for note in recipe.get("notes") or []
+            if isinstance(note, dict)
+        ],
+        "nutrition": {
+            key: nutrition[key]
+            for key in _NUTRITION_KEYS
+            if isinstance(nutrition, dict) and nutrition.get(key) not in (None, "")
+        },
+        "dateUpdated": recipe.get("dateUpdated"),
+        "compact": True,
+    }
+    return summary
 
 
 def _build_ingredient(
@@ -238,8 +320,18 @@ def _create_populated_recipe(
     return updated
 
 
-def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
+def register_recipe_tools(
+    mcp: FastMCP,
+    mealie: MealieFetcher,
+    options: Optional[RecipeResponseOptions] = None,
+) -> None:
     """Register all recipe-related tools with the MCP server."""
+    response_options = options or RecipeResponseOptions()
+
+    def respond(recipe: Any, full_response: bool) -> Any:
+        if response_options.compact and not full_response:
+            return _compact_recipe(recipe)
+        return recipe
 
     @mcp.tool()
     def get_recipes(
@@ -325,7 +417,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
 
     @mcp.tool()
     def import_recipe_from_url(
-        url: str, include_tags: bool = False
+        url: str, include_tags: bool = False, full_response: bool = False
     ) -> Dict[str, Any]:
         """Import a recipe into Mealie by scraping a URL.
 
@@ -347,10 +439,16 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             url: Source URL of the recipe to import.
             include_tags: If True, import tags Mealie extracts from the source.
                 Defaults to False.
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The created recipe, including slug, name,
             ingredients, and instructions.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
 
         If fetching the imported recipe fails, the error includes created_slug
         and stage so the recipe can be retrieved without importing it again.
@@ -358,7 +456,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         with tool_error_boundary("Error importing recipe from URL"):
             slug = mealie.import_recipe_from_url(url, include_tags=include_tags)
             with _created_recipe_stage(slug, "fetch"):
-                return mealie.get_recipe(slug)
+                return respond(mealie.get_recipe(slug), full_response)
 
     @mcp.tool()
     def create_recipe(
@@ -379,6 +477,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         nutrition: Optional[RecipeNutrition] = None,
         settings: Optional[RecipeSettingsInput] = None,
         notes: Optional[List[RecipeNote]] = None,
+        full_response: bool = False,
     ) -> Dict[str, Any]:
         """Create a recipe and populate all of its content in one call.
 
@@ -424,9 +523,15 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 you know you are about to attach a file.
             notes: Recipe notes (tips, substitutions, storage advice), each a
                 text with an optional title.
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The created recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
 
         If a later API step fails, the error includes created_slug and stage.
         Inspect that recipe and resume the failed step instead of creating again.
@@ -449,7 +554,10 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 settings=settings,
                 notes=notes,
             )
-            return _create_populated_recipe(mealie, name, changes, image_url)
+            return respond(
+                _create_populated_recipe(mealie, name, changes, image_url),
+                full_response,
+            )
 
     @mcp.tool()
     def update_recipe(
@@ -470,6 +578,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         ingredients: Optional[List[Union[str, RecipeIngredientInput]]] = None,
         instructions: Optional[List[Union[str, RecipeInstructionInput]]] = None,
         notes: Optional[List[RecipeNote]] = None,
+        full_response: bool = False,
     ) -> Dict[str, Any]:
         """Partially update a recipe (only updates provided fields).
 
@@ -509,9 +618,15 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 the whole note list when provided (an empty list clears it), so
                 include the existing notes you want to keep; read them with
                 get_recipe. To append a single note, use add_recipe_note.
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The updated recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
         """
         with tool_error_boundary("Error updating recipe"):
             recipe_data = _recipe_changes(
@@ -536,8 +651,9 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 raise ValueError("At least one field must be provided to update")
             if ingredients is not None or instructions is not None:
                 current = mealie.get_recipe(slug)
-                return mealie.update_recipe(
-                    slug, _compose_recipe(current, recipe_data)
+                return respond(
+                    mealie.update_recipe(slug, _compose_recipe(current, recipe_data)),
+                    full_response,
                 )
             if settings is not None:
                 # Mealie drops some toggles omitted from a settings PATCH, so
@@ -548,10 +664,12 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                     **settings.model_dump(exclude_none=True),
                 }
 
-            return mealie.patch_recipe(slug, recipe_data)
+            return respond(mealie.patch_recipe(slug, recipe_data), full_response)
 
     @mcp.tool()
-    def add_recipe_note(slug: str, text: str, title: str = "") -> Dict[str, Any]:
+    def add_recipe_note(
+        slug: str, text: str, title: str = "", full_response: bool = False
+    ) -> Dict[str, Any]:
         """Append one note to a recipe, keeping its existing notes.
 
         Use for adding a tip, substitution, or storage advice without having to
@@ -562,42 +680,64 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             slug: The unique text identifier for the recipe.
             text: The note body. Markdown is rendered by Mealie.
             title: Optional heading for the note, e.g. "Storage".
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The updated recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
         """
         with tool_error_boundary("Error adding recipe note"):
             _require_text(slug, "Recipe slug")
             note = _note_payload(RecipeNote(title=title, text=text))
             current = mealie.get_recipe(slug).get("notes") or []
-            return mealie.patch_recipe(slug, {"notes": [*current, note]})
+            return respond(
+                mealie.patch_recipe(slug, {"notes": [*current, note]}), full_response
+            )
 
     @mcp.tool()
-    def duplicate_recipe(slug: str, name: Optional[str] = None) -> Dict[str, Any]:
+    def duplicate_recipe(
+        slug: str, name: Optional[str] = None, full_response: bool = False
+    ) -> Dict[str, Any]:
         """Duplicate an existing recipe, creating a copy with a new slug.
 
         Args:
             slug: The unique text identifier for the recipe to duplicate.
             name: Optional new name for the duplicate (if not provided, uses original name with copy indicator).
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The newly created duplicate recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
         """
         with tool_error_boundary("Error duplicating recipe"):
-            return mealie.duplicate_recipe(slug, name)
+            return respond(mealie.duplicate_recipe(slug, name), full_response)
 
     @mcp.tool()
-    def mark_recipe_last_made(slug: str) -> Dict[str, Any]:
+    def mark_recipe_last_made(slug: str, full_response: bool = False) -> Dict[str, Any]:
         """Mark a recipe as having been made today (updates last made timestamp).
 
         Args:
             slug: The unique text identifier for the recipe.
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The updated recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
         """
         with tool_error_boundary("Error updating recipe last made"):
-            return mealie.update_recipe_last_made(slug)
+            return respond(mealie.update_recipe_last_made(slug), full_response)
 
     @mcp.tool()
     def set_recipe_image_from_url(slug: str, image_url: str) -> Dict[str, Any]:
@@ -680,6 +820,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         slug: str,
         category_ids: Optional[List[str]] = None,
         tag_ids: Optional[List[str]] = None,
+        full_response: bool = False,
     ) -> Dict[str, Any]:
         """Update categories and/or tags for a recipe in a single API call.
         Use get_categories() and get_tags() first to find valid IDs.
@@ -689,12 +830,23 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             slug: The unique text identifier for the recipe.
             category_ids: List of category UUIDs to assign (omit to leave unchanged).
             tag_ids: List of tag UUIDs to assign (omit to leave unchanged).
+            full_response: Return the full recipe even when the server runs with
+                MEALIE_COMPACT_RESPONSES=true. Leave False unless the full
+                record is needed; get_recipe also returns it.
 
         Returns:
             Dict[str, Any]: The updated recipe details.
+            With MEALIE_COMPACT_RESPONSES=true, a compact summary instead (id,
+            slug, name, organizers, one line per ingredient, counts and
+            nutrition) unless full_response is True.
         """
         with tool_error_boundary("Error updating recipe categories and tags"):
-            return mealie.set_recipe_categories_and_tags(slug, category_ids=category_ids, tag_ids=tag_ids)
+            return respond(
+                mealie.set_recipe_categories_and_tags(
+                    slug, category_ids=category_ids, tag_ids=tag_ids
+                ),
+                full_response,
+            )
 
     @mcp.tool()
     def delete_recipe(slug: str) -> Dict[str, Any]:

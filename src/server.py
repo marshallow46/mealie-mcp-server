@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 
 from mealie import MealieFetcher
 from prompts import register_prompts
-from tools import register_ai_import_tools, register_all_tools
+from tools import RecipeResponseOptions, register_ai_import_tools, register_all_tools
 
 logger = logging.getLogger("mealie-mcp")
 Transport = Literal["stdio", "sse", "streamable-http"]
@@ -30,6 +30,7 @@ class ServerConfig:
     log_level: str = "INFO"
     enable_ai_import: bool = False
     disable_delete: bool = False
+    compact_responses: bool = False
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
@@ -40,6 +41,9 @@ class ServerConfig:
         disable_delete = os.getenv("MEALIE_DISABLE_DELETE", "false").strip().lower()
         if disable_delete not in ("true", "false"):
             raise ValueError("MEALIE_DISABLE_DELETE must be true or false")
+        compact = os.getenv("MEALIE_COMPACT_RESPONSES", "false").strip().lower()
+        if compact not in ("true", "false"):
+            raise ValueError("MEALIE_COMPACT_RESPONSES must be true or false")
         base_url = os.getenv("MEALIE_BASE_URL")
         api_key = os.getenv("MEALIE_API_KEY")
         if not base_url or not api_key:
@@ -70,6 +74,7 @@ class ServerConfig:
             log_level=log_level,
             enable_ai_import=ai_import == "true",
             disable_delete=disable_delete == "true",
+            compact_responses=compact == "true",
         )
 
 
@@ -124,6 +129,8 @@ class _MealieServer(FastMCP):
         self.client_provider = _ClientProvider(config)
         self._ai_import_registered = False
         self._delete_tools_removed = False
+        # Shared with the recipe tools; filled in once configuration is loaded.
+        self.recipe_options = RecipeResponseOptions()
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
@@ -143,6 +150,7 @@ class _MealieServer(FastMCP):
 
     def _configure_optional_tools(self) -> None:
         config = self.client_provider.configuration()
+        self.recipe_options.compact = config.compact_responses
         if config.enable_ai_import and not self._ai_import_registered:
             register_ai_import_tools(self, self.client_provider)
             self._ai_import_registered = True
@@ -192,7 +200,7 @@ def create_server(config: ServerConfig | None = None) -> FastMCP:
     """Build a discoverable server without reading configuration or opening HTTP."""
     server = _MealieServer(config)
     register_prompts(server)
-    register_all_tools(server, server.client_provider)
+    register_all_tools(server, server.client_provider, recipe_options=server.recipe_options)
     if config is not None:
         server._configure_optional_tools()
     return server

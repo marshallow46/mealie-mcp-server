@@ -98,6 +98,8 @@ your instance details. Never commit your API key.
 | `MEALIE_BASE_URL` | Required | Mealie base URL, including protocol and port if needed |
 | `MEALIE_API_KEY` | Required | API key from your Mealie account settings |
 | `MEALIE_ENABLE_AI_IMPORT` | `false` | Opt in to AI recipe import; accepts `true`/`false` (case-insensitive) |
+| `MEALIE_DISABLE_DELETE` | `false` | Remove catalog deletions (recipes, foods, units, tags, categories, tools, shopping lists); meal plan entries and list items stay deletable |
+| `MEALIE_COMPACT_RESPONSES` | `false` | Recipe write tools return a short summary instead of the full recipe; pass `full_response=true` on a call to get the full record |
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
 | `MCP_PORT` | `8765` | HTTP port, from 1 to 65535 |
